@@ -1,0 +1,25 @@
+
+  from pydantic import BaseModel, Field
+  from typing import Optional
+  from datetime import datetime
+
+  class CategoryBase(BaseModel):
+      name: str = Field(..., min_length=1, max_length=100)
+      type: str = Field(..., regex="^(income|expense)$")
+
+  class CategoryCreate(CategoryBase):
+      pass
+
+  class Category(CategoryBase):
+      id: int
+      user_id: Optional[int] = None
+      is_predefined: bool = False
+      created_at: datetime
+
+      class Config:
+          orm_mode = True
+
+  class CategoryUpdate(BaseModel):
+      name: Optional[str] = Field(None, min_length=1, max_length=100)
+      type: Optional[str] = Field(None, regex="^(income|expense)$")
+      is_predefined: Optional[bool] = None

@@ -1,0 +1,14 @@
+
+  from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Boolean
+  from sqlalchemy.sql import func
+  from .base import Base
+
+  class Category(Base):
+      __tablename__ = "categories"
+
+      id = Column(Integer, primary_key=True, index=True)
+      name = Column(String, nullable=False)
+      type = Column(String, nullable=False)  # "income" or "expense"
+      user_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # NULL for predefined categories
+      is_predefined = Column(Boolean, default=False)  # True for system-provided categories
+      created_at = Column(DateTime(timezone=True), server_default=func.now())

@@ -1,0 +1,123 @@
+
+  from fastapi import APIRouter, Depends, HTTPException, status, Query
+  from sqlalchemy.orm import Session
+  from typing import List, Optional
+  from app.core.database import get_db
+  from app.models.category import Category
+  from app.schemas.category import CategoryCreate, Category, CategoryUpdate
+  from app.api.v1.endpoints.auth import get_current_user
+  from app.models.user import User
+
+  router = APIRouter()
+
+  @router.get("/", response_model=List[Category])
+  def read_categories(
+      skip: int = 0,
+      limit: int = 100,
+      category_type: Optional[str] = Query(None, regex="^(income|expense)$", description="Filter by type"),
+      is_predefined: Optional[bool] = Query(None, description="Filter by predefined or custom"),
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Retrieve categories with optional filtering and pagination.
+      Returns both predefined categories and user's custom categories.
+      """
+      query = db.query(Category).filter(
+          (Category.user_id == current_user.id) | (Category.is_predefined == True)
+      )
+
+      if category_type:
+          query = query.filter(Category.type == category_type)
+      if is_predefined is not None:
+          query = query.filter(Category.is_predefined == is_predefined)
+
+      categories = query.offset(skip).limit(limit).all()
+      return categories
+
+  @router.post("/", response_model=Category, status_code=status.HTTP_201_CREATED)
+  def create_category(
+      category_in: CategoryCreate,
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Create a new custom category for the current user.
+      """
+      category = Category(
+          **category_in.dict(),
+          user_id=current_user.id,
+          is_predefined=False
+      )
+      db.add(category)
+      db.commit()
+      db.refresh(category)
+      return category
+
+  @router.get("/{category_id}", response_model=Category)
+  def read_category(
+      category_id: int,
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Get a specific category by ID.
+      """
+      category = db.query(Category).filter(
+          Category.id == category_id,
+          (Category.user_id == current_user.id) | (Category.is_predefined == True)
+      ).first()
+      if not category:
+          raise HTTPException(status_code=404, detail="Category not found")
+      return category
+
+  @router.put("/{category_id}", response_model=Category)
+  def update_category(
+      category_id: int,
+      category_in: CategoryUpdate,
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Update a category.
+      Only custom categories (user_id == current_user.id) can be updated.
+      """
+      category = db.query(Category).filter(
+          Category.id == category_id,
+          Category.user_id == current_user.id,
+          Category.is_predefined == False
+      ).first()
+      if not category:
+          raise HTTPException(status_code=404, detail="Category not found or not editable")
+
+      update_data = category_in.dict(exclude_unset=True)
+      for field, value in update_data.items():
+          setattr(category, field, value)
+
+      db.add(category)
+      db.commit()
+      db.refresh(category)
+      return category
+
+  @router.delete("/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
+  def delete_category(
+      category_id: int,
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Delete a category.
+      Only custom categories (user_id == current_user.id) can be deleted.
+      Predefined categories cannot be deleted.
+      """
+      category = db.query(Category).filter(
+          Category.id == category_id,
+          Category.user_id == current_user.id,
+          Category.is_predefined == False
+      ).first()
+      if not category:
+          raise HTTPException(status_code=404, detail="Category not found or not deletable")
+
+      db.delete(category)
+      db.commit()
+      return None

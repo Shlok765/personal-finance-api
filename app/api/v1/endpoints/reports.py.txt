@@ -1,0 +1,165 @@
+ from fastapi import APIRouter, Depends, HTTPException, status
+  from sqlalchemy.orm import Session
+  from typing import List, Optional
+  from app.core.database import get_db
+  from app.models.transaction import Transaction
+  from app.models.category import Category
+  from app.models.user import User
+  from app.api.v1.endpoints.auth import get_current_user
+  from datetime import datetime, timedelta
+  from sqlalchemy import func, extract
+  from collections import defaultdict
+
+  router = APIRouter()
+
+  @router.get("/summary")
+  def get_financial_summary(
+      year: Optional[int] = None,
+      month: Optional[int] = None,
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Get monthly financial summary (income, expenses, net, savings rate).
+      """
+      # Default to current month if not specified
+      if not year:
+          year = datetime.now().year
+      if not month:
+          month = datetime.now().month
+
+      # Get transactions for the specified month
+      transactions = db.query(Transaction).filter(
+          Transaction.user_id == current_user.id,
+          extract('year', Transaction.date) == year,
+          extract('month', Transaction.date) == month
+      ).all()
+
+      total_income = sum(t.amount for t in transactions if t.type == "income")
+      total_expenses = sum(t.amount for t in transactions if t.type == "expense")
+      net_savings = total_income - total_expenses
+      savings_rate = (net_savings / total_income * 100) if total_income > 0 else 0
+
+      return {
+          "year": year,
+          "month": month,
+          "total_income": total_income,
+          "total_expenses": total_expenses,
+          "net_savings": net_savings,
+          "savings_rate": round(savings_rate, 2),
+          "transaction_count": len(transactions)
+      }
+
+  @router.get("/categories")
+  def get_category_spending(
+      year: Optional[int] = None,
+      month: Optional[int] = None,
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Get spending breakdown by category for a specific month.
+      """
+      # Default to current month if not specified
+      if not year:
+          year = datetime.now().year
+      if not month:
+          month = datetime.now().month
+
+      # Get expense transactions for the specified month with category info
+      results = db.query(
+          Category.name,
+          Category.type,
+          func.sum(Transaction.amount).label('total')
+      ).join(
+          Transaction, Transaction.category_id == Category.id
+      ).filter(
+          Transaction.user_id == current_user.id,
+          Transaction.type == "expense",
+          extract('year', Transaction.date) == year,
+          extract('month', Transaction.date) == month
+      ).group_by(
+          Category.name, Category.type
+      ).order_by(
+          func.sum(Transaction.amount).desc()
+      ).all()
+
+      # Format the results
+      category_spending = []
+      total_expenses = 0
+
+      for category_name, category_type, total in results:
+          category_spending.append({
+              "category": category_name,
+              "type": category_type,
+              "amount": total,
+              "percentage": 0  # Will calculate after we have total
+          })
+          total_expenses += total
+
+      # Calculate percentages
+      for item in category_spending:
+          item["percentage"] = round((item["amount"] / total_expenses * 100), 2) if total_expenses > 0 else 0
+
+      return {
+          "year": year,
+          "month": month,
+          "total_expenses": total_expenses,
+          "categories": category_spending
+      }
+
+  @router.get("/trends")
+  def get_spending_trends(
+      months: int = 6,
+      db: Session = Depends(get_db),
+      current_user: User = Depends(get_current_user)
+  ):
+      """
+      Get spending trends over the last N months.
+      """
+      end_date = datetime.now()
+      start_date = end_date - timedelta(days=30 * months)
+
+      # Get monthly aggregates for income and expenses
+      results = db.query(
+          extract('year', Transaction.date).label('year'),
+          extract('month', Transaction.date).label('month'),
+          Transaction.type,
+          func.sum(Transaction.amount).label('total')
+      ).filter(
+          Transaction.user_id == current_user.id,
+          Transaction.date >= start_date,
+          Transaction.date <= end_date
+      ).group_by(
+          extract('year', Transaction.date),
+          extract('month', Transaction.date),
+          Transaction.type
+      ).order_by(
+          extract('year', Transaction.date),
+          extract('month', Transaction.date)
+      ).all()
+
+      # Format data for easy consumption
+      trends = defaultdict(lambda: {"income": 0, "expenses": 0})
+
+      for year, month, t_type, total in results:
+          key = f"{int(year)}-{int(month):02d}"
+          if t_type == "income":
+              trends[key]["income"] = total
+          else:
+              trends[key]["expenses"] = total
+
+      # Convert to list format
+      trend_data = []
+      for month_key in sorted(trends.keys()):
+          trend_data.append({
+              "month": month_key,
+              "income": trends[month_key]["income"],
+              "expenses": trends[month_key]["expenses"],
+              "net": trends[month_key]["income"] - trends[month_key]["expenses"]
+          })
+
+      return {
+          "period_months": months,
+          "trends": trend_data
+      }
